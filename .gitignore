@@ -1,0 +1,11 @@
+# Claude
+.claude
+CLAUDE.md
+
+# Environment
+.env
+.venv/
+__pycache__/
+*.pyc
+
+data/
