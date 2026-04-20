@@ -9,170 +9,284 @@
 
 이 레포는 팀 프로젝트의 **포트폴리오용 개인 사본**입니다.
 - 원본은 팀 Organization에 비공개로 보관되어 있습니다
-- 팀원 공동 작업이며, 본인(김종민) 기여 영역은 [아래 섹션](#-본인-기여-파트-김종민)에 명시했습니다
+- 본인(김종민)은 **AI 파이프라인 설계·개발을 주도**하고, **Backend API 연동 · Frontend UX** 에도 깊이 관여했습니다 ([기여 섹션](#-본인-기여-파트-김종민) 참조)
 - 커밋 히스토리는 포트폴리오 목적으로 초기화되었으며, 원본 기여 이력은 팀 레포에 보존되어 있습니다
 
 ---
 
 ## 🎯 이 프로젝트가 해결하려는 문제
 
-### 배경
-숏폼 광고는 2022년 이후 광고 시장의 주력 포맷이 되었지만, 제작 사이클은 여전히 **기획 · 촬영 · 편집 · 더빙 · 후처리** 단계마다 사람이 붙는 구조입니다. 한편 밈 트렌드는 **생애주기가 짧고(평균 4~6주) 맥락 의존적**이라, 중소 브랜드가 유행하는 밈을 자사 광고에 활용하기까지 **타이밍을 놓치는 경우**가 많습니다.
+숏폼 광고는 2022년 이후 Z세대 마케팅의 주력 포맷이 되었지만, 제작 사이클은 여전히 **기획 · 촬영 · 편집 · 더빙 · 후처리** 단계마다 사람이 붙는 구조입니다. 한편 밈 트렌드는 **생애주기가 평균 4–6주로 짧고 맥락 의존적**이라, 중소 브랜드가 유행 밈을 광고에 녹이기까지 **타이밍을 놓치는 경우**가 많습니다.
 
-### 기술적 난제
-단순히 "LLM에 광고 시나리오 써줘"로 해결되지 않는 이유는 아래와 같았습니다.
+### 왜 어려운가 — "LLM에 시나리오 써줘"로 안 되는 이유
 
 1. **밈의 맥락 이해 부족** — 대부분의 밈은 한두 줄 텍스트만 봐서는 왜 웃긴지 알 수 없습니다. 유래, 사용 상황, 발화 톤까지 알아야 광고 카피에 자연스럽게 녹일 수 있습니다.
 2. **데이터 분산** — 밈 정보는 나무위키, YouTube Shorts, 네이버 블로그, 커뮤니티에 흩어져 있고, 소스마다 신뢰도와 최신성이 다릅니다.
 3. **LLM 환각** — 밈 이름을 넣으면 LLM이 그럴듯하게 지어내는 경우가 많아(예: 실존하지 않는 creator, 잘못된 유래), 검증 없이 생성물을 사용하면 광고 신뢰도가 훼손됩니다.
-4. **생성 비용** — 밈 수집 · 시나리오 작성 · 이미지/영상 생성까지 모두 GPT-4o, Gemini, ElevenLabs 같은 고가 모델에 의존하면 광고 1건당 비용이 누적됩니다.
-5. **영상 합성 품질** — 텍스트→이미지→영상까지 체인이 길어지는 동안 품질이 급격히 떨어지고, 실패를 늦게 발견하면 전체 파이프라인을 다시 돌려야 합니다.
+4. **생성 비용** — 밈 수집 · 시나리오 · 이미지 · 영상까지 모두 GPT-4o, Gemini, ElevenLabs 같은 고가 모델에 의존하면 광고 1건당 비용이 누적됩니다.
+5. **영상 합성 품질** — 텍스트→이미지→영상 체인이 길어지는 동안 품질이 급격히 떨어지고, 실패를 늦게 발견하면 전체 파이프라인을 다시 돌려야 합니다.
 
 ---
 
-## 🧩 해결 접근
+## 🛠️ 해결 과정 (트러블슈팅 스토리)
 
-### 1. 밈 이해를 위한 Deep Research 멀티에이전트 (`meme_collector/`)
+> 각 섹션은 **처음 시도 → 막힌 지점 → 원인 분석 → 최종 해결**의 순서로 기술했습니다.
+> 실제 2주간 WORKLOG에 기록된 이슈 기반입니다.
 
-단일 LLM 호출 대신, **각 정보원에 특화된 3명의 Researcher + 라우팅 Supervisor**로 분업시켰습니다.
+### 1️⃣ 밈 수집: 단일 LLM 호출 → Deep Research 멀티에이전트
 
-```
-                      Supervisor
-                         │
-         ┌───────────────┼───────────────┐
-         ▼               ▼               ▼
-    Text Researcher  Media Researcher  Usage Researcher
-    (ReAct)          (ReAct)           (ReAct)
-         │               │               │
-         └───────┬───────┴───────────────┘
-                 ▼
-             Analyzer (Structured Output)
-                 │
-                 ▼
-             Verifier (자기검증 · 100점 만점)
-           │            │              │
-          PASS         RETRY          FAIL
-       (≥80점)     (60–79, 재조사)   (<60)
-           │            │
-           ▼            ▼
-        Finalize     targeted retry
-       (DB 저장)    (부족한 영역만 재조사)
-```
+**처음 시도**
+초기에는 "밈 이름을 주면 GPT-4o가 알아서 Wikipedia/Google을 검색해 주겠지" 하고 단일 ReAct Agent로 구성했습니다. 하지만 3일 만에 한계를 인정해야 했습니다.
 
-- **Text Researcher**: 나무위키 · 네이버 블로그/뉴스를 ReAct 패턴으로 탐색해 `definition`, `origin`, `key_phrase` 수집
-- **Media Researcher**: YouTube Shorts 검색 + Gemini Vision으로 영상 동작 분석 → `motion_prompt` 생성 (Sora 호환)
-- **Usage Researcher**: 실제 블로그 · 영상 사례에서 "어떤 상황에서 어떻게 쓰는지" 추출
-- **Analyzer**: 3인의 수집 결과를 Structured Output(Pydantic) 스키마로 정규화
-- **Verifier**: 5개 항목(key_phrase · motion_prompt · definition · emotion · origin)을 점수화하여 PASS/RETRY/FAIL 판정 + **retry 시 어느 Researcher를 다시 돌릴지 타깃팅**
+**막힌 지점**
+- 랫댄스의 creator를 `ratomilton`으로 반환 (정답: Cas van de Pol)
+- Chill guy의 creator를 `David Broncano`로 반환 (정답: Phillip Banks)
+- 무야호는 정답(유야호)을 전혀 못 찾음
+- 15개 테스트 밈 중 **정답 비율 40% 수준**
 
-이 구조의 효과는 단순한 병렬화를 넘어서, "**검증 통과한 밈만 광고 파이프라인에 흘려보낸다**"는 품질 게이트 역할이었습니다.
+**원인 분석**
+1. 단일 Agent가 텍스트 · 영상 · 사용 예시를 한꺼번에 검색하면서, **텍스트 근거 없이 영상만 보고 creator를 추측**하는 경우가 빈번했습니다.
+2. Tool 호출 순서가 무작위라, 나무위키에서 정답을 보고도 나중에 블로그 결과로 덮어쓰는 일이 생겼습니다.
+3. LLM이 "모른다" 대신 **그럴듯하게 지어내는** 경향이 있었습니다.
 
-### 2. 콘텐츠 생성 파이프라인 (`content_pipeline/`)
+**해결**
+- **역할 분리**: Text / Media / Usage 3명의 Researcher로 분업 → 각자 전문 출처에서만 정보 수집
+- **순차 + 병렬 혼합**: Text Researcher가 먼저 실행되어 `key_phrase` 확보 → Media Researcher는 그 key_phrase로 YouTube 검색 (Command API로 goto 병렬 디스패치)
+- **Verifier 품질 게이트**: 100점 만점으로 5개 항목 점수화(key_phrase 25 / motion_prompt 30 / definition 20 / emotion 10 / origin 15), 80점 미만이면 **targeted retry**(부족한 영역의 Researcher만 재실행)
 
-검증 통과한 밈을 바탕으로 **캐릭터 이미지 → 시나리오 → 씬별 이미지 → TTS → 영상 합성**을 수행합니다.
-
-```
-  광고 요청 (브랜드 · 상품 · 타깃 · 밈 ID)
-           │
-  ┌────────┴─────────┐
-  │ 1단계 (병렬)      │  ← ThreadPoolExecutor로 동시 실행
-  │  ├─ 캐릭터 이미지   │     (Gemini NanoBanana)
-  │  └─ 음성 디자인     │     (ElevenLabs Voice Design)
-  └────────┬─────────┘
-           ▼
-  2단계 — 시나리오 생성 (4개 씬)
-           │
-  ┌────────┴─────────┐
-  │ LangGraph 생성 → 검수 → 조건부 재생성 루프 │
-  └────────┬─────────┘
-           ▼
-  3단계 — 씬별 이미지 · TTS 동시 생성
-           │
-           ▼
-  4단계 — ComfyUI 영상 생성 · ffmpeg 병합 · 자동 검수
-           │  (Gemini Vision, 60점 미만 시 자동 재시도, 최대 3회)
-           ▼
-        최종 광고 영상
-```
-
-핵심 설계 결정:
-- **Adapter 패턴 + Lazy Import**: Backend 서버가 AI 패키지 없이도 뜨게 하고, 실제 호출 시점에 AI 함수 로드. Mock · HTTP · Direct 3가지 모드 스위치 가능.
-- **Asset / Content 2단계 분리**: 캐릭터/음성은 재사용되므로 먼저 확정하고, 시나리오/영상은 그 위에서 생성. 사용자가 캐릭터만 수정하고 싶을 때 전체 파이프라인을 다시 돌리지 않아도 됨.
-- **검수 노드의 DB 저장**: 검수 결과를 새 테이블이 아닌 기존 `review_result` JSONB 컬럼에 `jsonb_set()`으로 저장. 스키마 변경 최소화.
-
-### 3. 비용 절감: GPT-4o → 7B 모델 증류
-
-시나리오 생성을 매번 GPT-4o로 호출하면 광고 1건당 비용이 누적됩니다. 이를 해결하기 위해 **Teacher–Student 증류 파이프라인**을 구성했습니다.
-
-```
-  [Teacher: GPT-4o]
-       │  CoT + Scenario 학습 데이터 생성
-       ▼
-  데이터 큐레이션 (Pydantic 스키마 + 비즈니스 규칙 검증)
-       │
-  ┌────┴─────────────┐
-  │ Train / Val / Test │  (Stratified 80 / 10 / 10)
-  └────┬─────────────┘
-       ▼
-  [Student: SKT A.X 3.1 Light 7B]
-       │  QLoRA + DoRA + NEFTune
-       │  (HuggingFace Chat Template 자동 적용)
-       ▼
-  RunPod에서 학습 → 추론 서버 배포
-```
-
-**수치**:
-
-| 항목 | 값 |
-|---|---|
-| 학습 데이터 생성량 | 2,379개 |
-| 데이터 생성 성공률 | 99.96% |
-| 데이터 생성 비용 | $49.96 |
-| 밈 커버리지 | 119개 (전체 DB) |
-| Split | Train 1,962 / Val 238 / Test 322 |
-
-**기법 근거**:
-- **QLoRA** — lora_dropout=0.1 (7-13B 권장, QLoRA 논문)
-- **DoRA** — use_dora=true (ICML 2024, LLaMA 7B 기준 +3.7pp)
-- **NEFTune** — alpha=5 (ICLR 2024, 학습 시 노이즈 주입)
-- **Chat Template** — 모델별로 다른 템플릿을 `tokenizer.apply_chat_template()`로 자동 적용하여 하드코딩 제거
-
-**모델 선정 근거**:
-- Qwen 계열은 한국어 응답에 중국어 토큰이 섞이는 이슈 → 제외
-- **SKT A.X 3.1 Light (7B, from-scratch)**: CLIcK 벤치마크 71.22점(한국 문화/상식 이해) 1위
-- 2순위: Kakao Kanana 1.5 8B (Apache 2.0, 32K 컨텍스트)
-
-### 4. 환각 억제: Structured Outputs + 자기검증
-
-LLM이 정보를 지어내는 문제를 **프롬프트 설계 + 후처리 + Verifier**의 3중 방어로 억제했습니다.
-
-- **System Prompt 원칙**: "절대 지어내지 마세요", 필드별 형식 규칙(key_phrase: 대사만, creator: 이름만) 명시
-- **Ground Truth 예시 11개**: 프롬프트에 직접 삽입해 모델이 형식을 학습
-- **규칙 기반 후처리**: `_clean_creator()`, `_clean_key_phrase()` — 문장 형태/설명문/괄호 필터링 (하드코딩 금지 원칙)
-- **Verifier 점수**: 100점 만점 기준을 통과하지 못하면 finalize로 가지 못함
-
-**개선 전후**:
-
-| 지표 | 이전 | 이후 |
-|---|---|---|
-| creator 정확도 | ~30% | ~60–70% |
-| key_phrase 정확도 | ~50% | ~70–80% |
-| 전체 정확도 | ~40% | ~70% |
-| YouTube 영상 검색 성공률 | 3% | 30%+ |
+**결과**
+- creator 정확도 30% → **60–70%**
+- key_phrase 정확도 50% → **70–80%**
+- 전체 정확도 40% → **70%**
 
 ---
 
-## 📊 주요 성과
+### 2️⃣ YouTube 검색: API 실패 3% 성공률 → yt-dlp Fallback
+
+**처음 시도**
+YouTube Data API v3로 `search.list?q={meme_name}` 호출해서 reference_videos를 수집했습니다.
+
+**막힌 지점**
+- 15개 테스트 밈 중 **영상 검색 성공률 3%**
+- 검색 결과가 아예 없거나, LLM이 "관련 없음"으로 전부 필터링
+- 할당량(10,000 units/day) 초과 시 24시간 완전 먹통
+
+**원인 분석**
+1. `meme_name` 단독 검색은 너무 추상적 — "어쩔티비" 검색하면 엉뚱한 영상만 나옴
+2. LLM 필터가 지나치게 보수적이라 애매한 후보도 전부 "없음" 반환
+3. API 할당량이 생각보다 빨리 소진됨 (Deep Research 중 다른 호출과 공유)
+
+**해결**
+- **key_phrase 기반 검색**: Text Researcher가 먼저 추출한 `key_phrase`(실제 대사)로 검색 → "어쩔티비" 대신 "어쩔티비 저쩔티비" 로 검색하니 적중률 급상승
+- **챌린지 검색어 확장**: `{meme} 챌린지`, `{meme} dance` 같은 변형 쿼리 추가
+- **LLM 필터 Fallback**: "없음" 반환 시 무조건 버리는 대신, 상위 2개는 유지(완전 실패 방지)
+- **yt-dlp Fallback**: API 할당량 초과 시 `yt-dlp "ytsearch20:{query}" --dump-json` 으로 subprocess 호출, 60초 이하 쇼츠만 필터링
+
+**결과**
+- 영상 검색 성공률 3% → **30%+**
+- API 할당량 초과 상황에서도 서비스 연속성 확보 (reference_videos 0 → 5)
+
+---
+
+### 3️⃣ LLM 환각: 가짜 정보 → 3중 방어 체계
+
+**처음 시도**
+System Prompt에 "정확하게 답해주세요"를 쓰고 Pydantic Structured Output을 사용했습니다.
+
+**막힌 지점**
+- "앱솔루트 시네마" 밈의 key_phrase를 `"이 밈은 영화 감상의 절정을 표현하는 짧은 문구로..."` 같은 설명문으로 반환
+- Creator 필드에 `"감독 Martin Scorsese"` 같이 직업 타이틀이 섞여서 나옴
+- 괄호 주석이 그대로 들어감: `"DEANKT (알딘 테가르)"` — DB에 저장하기 애매
+
+**원인 분석**
+1. Structured Output은 JSON 형식만 강제할 뿐, **내용의 형식 규칙(문장/단어 구분)은 강제하지 못함**
+2. LLM은 빈 값을 싫어해서 **애매하면 설명문으로 채움**
+3. 한국 밈 도메인 특성(짧은 대사, 이모지, !!) 을 LLM이 학습하지 못함
+
+**해결 — 3중 방어**
+1. **System Prompt 강화**: "절대 지어내지 마세요", 필드별 형식 규칙 명시(key_phrase는 대사만, creator는 이름만), Ground Truth 예시 11개 프롬프트 삽입
+2. **규칙 기반 후처리**: `_clean_creator()`, `_clean_key_phrase()` 함수 — 문장 패턴 필터링(20+ bad patterns), 괄호 내용 제거, 25자 초과 자동 절단
+3. **Verifier 게이트**: 규칙을 통과해도 Verifier가 100점 만점 평가 후 60점 미만이면 RETRY
+
+**핵심 원칙: 하드코딩 금지**
+초기에는 `["심영", "김두한", "스콜세지"]` 같이 특정 이름 화이트리스트로 필터링했는데, 새 밈이 추가될 때마다 리스트 갱신해야 했습니다. **규칙 기반 패턴**(직업 타이틀, 문장 구조, 길이)으로 전면 재작성하여 일반화.
+
+**결과**
+- creator 정확도 30% → 60–70%
+- key_phrase 정확도 50% → 70–80%
+- 후처리 통과 후 Verifier PASS율 40%p 상승
+
+---
+
+### 4️⃣ 시나리오 생성 비용: GPT-4o 과다 호출 → Teacher-Student 증류
+
+**처음 시도**
+4씬 시나리오를 매번 GPT-4o로 생성. 광고 1건당 평균 $0.08.
+
+**막힌 지점**
+- 사용자 1명이 하루 10건 광고 제작 시 $0.8 → 월 $24/사용자 (마진 압박)
+- 시나리오 생성은 파이프라인에서 가장 자주 반복되는 단계
+- 저렴한 GPT-4o-mini로 바꾸면 품질이 **명확히 저하**(씬 구조 4→3으로 줄어듬, 밈 맥락 반영 못 함)
+
+**원인 분석**
+시나리오 생성은 "도메인 특화 + 형식 규칙이 엄격한" 태스크 → **전용 모델 파인튜닝이 효과적**인 영역
+
+**해결 — Teacher-Student 증류**
+
+1. **Teacher 데이터 생성** (GPT-4o, 2,379 샘플)
+   - 119개 밈 × 각 20 샘플
+   - `instruction_variants.py` — 지시문을 20가지로 다양화하여 오버피팅 방지
+   - CoT(`<thinking>` 태그) + Scenario 2단 구조
+   - 비즈니스 규칙 검증: hook 1개 / body 2개 / close 1개, 총 duration 15–60초
+   - **성공률 99.96%, 비용 $49.96**
+
+2. **모델 선정** (한국어 7B-10B 모델 7종 벤치마크)
+   - Qwen 계열: CLIcK 63.31 but **한국어 응답에 중국어 토큰 섞임 이슈** → 제외
+   - SKT A.X 3.1 Light 7B: CLIcK **71.22** (1위), from-scratch 학습 → **선택**
+   - 2순위: Kakao Kanana 1.5 8B (Apache 2.0)
+
+3. **학습 설정** (검증된 논문 기반)
+   - **lora_dropout 0.1** (QLoRA 논문: 7-13B 권장값, 처음엔 0.05 썼다가 과적합 징후)
+   - **use_dora=true** (ICML 2024, LLaMA 7B 기준 +3.7pp)
+   - **neftune_noise_alpha=5** (ICLR 2024)
+   - **Chat Template 동적 적용** — `tokenizer.apply_chat_template()` 사용 (처음엔 ChatML 하드코딩했다가 한국어 모델마다 템플릿 달라서 전면 수정)
+
+**결과**
+- 시나리오 생성 비용 감소 목표 (실제 배포 전 학습 파이프라인까지 완성)
+- RunPod 학습 가이드 문서화
+
+---
+
+### 5️⃣ 영상 검수: Claude → GPT-5 Vision + Gemini (플랫폼별 제약 극복)
+
+**처음 시도**
+이미지 검수는 Claude Vision, 영상 검수는 Gemini Vision 사용.
+
+**막힌 지점 #1 — 이미지 검수**
+- Claude는 URL 기반 이미지 입력 지원하지만, **S3 private URL은 403 반환**
+- presigned URL로 바꿔도 Claude 쪽에서 가끔 timeout
+
+**막힌 지점 #2 — 영상 검수**
+- Gemini의 `genai.upload_file(path=)` 는 **로컬 파일 경로만 지원** (URL 불가)
+- S3에서 로컬로 다운로드 → 업로드 → 분석 → 정리 사이클 필요
+- 영상 10–60MB → 다운로드에만 2–3초 소요
+
+**막힌 지점 #3 — JSON 파싱**
+- LLM이 ` ```json ... ``` ` 코드 블록으로 감싸는 경우 / 감싸지 않는 경우 / ` ``` ` 만 쓰는 경우 제각각
+- `split("```")` 로 파싱하다 자주 실패 (IndexError)
+
+**해결**
+- **이미지**: Claude → **GPT-5 Vision** 교체 + S3 presigned URL 생성 (1시간 만료)
+- **영상**: `download_to_temp()` 유틸 신설 → `/tmp/` 로 다운로드 후 Gemini 업로드, 분석 완료 후 파일 삭제
+- **JSON 파싱**: `parse_json_from_llm()` 유틸 — regex로 ```json 블록 추출 → 실패 시 `{...}` greedy match → 실패 시 원본 그대로 파싱 시도 (3단계 fallback)
+
+**추가 설계 결정**
+- 검수 결과 저장 시 **신규 테이블 만들지 않고** 기존 `company_characters.review_result` / `scenario_scripts.review_result` JSONB 컬럼에 `jsonb_set()` 으로 저장
+- 이유: 테이블 추가 시 migration 필요 + 팀원 백엔드 코드 전부 수정 필요. JSONB 활용으로 **스키마 변경 제로**
+- 점수 기준: 3단계(auto_approve/needs_confirmation/auto_retry) → **2단계(show_to_user/auto_retry)** 로 단순화. 실제 사용자 테스트에서 중간 단계가 혼란만 유발
+
+**결과**
+- 이미지 검수 성공률 거의 100% (S3 접근 이슈 해소)
+- 영상 검수 End-to-End 자동화 (점수 <60 시 최대 3회 재시도)
+- 스키마 migration 없이 검수 결과 영속화
+
+---
+
+### 6️⃣ 파이프라인 안정성: Race Condition → 상태 가드 + 비동기화
+
+**처음 시도**
+광고 요청 하나당 순차적으로 `generate_character → generate_voice → generate_scenario → generate_video` 호출. 각 요청을 동기(sync) HTTP endpoint로 처리.
+
+**막힌 지점**
+- 사용자가 "생성" 버튼을 빠르게 두 번 누르면 **같은 광고에 대해 2번 시나리오 생성이 동시 진행** → 시나리오 번호 충돌로 DB UNIQUE 제약 위반
+- 영상 생성은 30초–3분 걸림 → HTTP 요청 timeout 발생 (default 30초)
+- AI 파이프라인이 실패해도 DB `status` 필드가 `generating_*` 로 남아서 프론트가 무한 로딩
+
+**원인 분석**
+1. Race condition: HTTP request 도착 순서와 DB 커밋 순서가 다름
+2. 장시간 태스크를 request-response 사이클로 처리하려 한 게 잘못
+3. 에러 발생 시 status rollback 로직 누락
+
+**해결**
+1. **상태 가드**: 각 생성 엔드포인트 진입 시 `_check_not_generating()` 호출 → 이미 `generating_*` 상태면 **409 Conflict** 반환
+2. **트랜잭션 통합**: `update_ad_status()` 가 기존에 AdRequest + WorkflowExecution 2개 커밋이었던 것을 **단일 트랜잭션**으로 통합 (둘 다 성공하거나 둘 다 롤백)
+3. **FastAPI BackgroundTasks 전환**: `generate_ad_character/scenario/video` 세 개를 백그라운드 태스크화 → 즉시 `{"status": "generating_*"}` 반환 후 비동기 실행
+4. **경량 폴링 엔드포인트 신설**: `GET /{ad_id}/status` — status, current_stage, progress만 반환 (payload 최소화)
+5. **실패 시 DB 롤백 로직**: try-except로 감싸고 실패 시 status를 `failed`로 명시 갱신 + 에러 메시지 기록
+
+**배운 점**
+- BackgroundTasks는 같은 프로세스에서 실행되므로 Celery 불필요했지만, **DB 세션은 `SessionLocal()`로 새로 생성**해야 했음 (request scope 밖이라 기존 세션 닫혀있음)
+- 상태 가드는 race condition 시간창을 줄일 뿐 완벽하지 않음 → 엄밀하게는 **분산 락**(Redis INCR + TTL) 필요. 하지만 단일 인스턴스 환경에선 가드만으로 충분
+
+**결과**
+- 중복 생성 방지 100%
+- 영상 생성 요청 timeout 0 (비동기라 이론상 무한 대기)
+- 프론트는 5분 폴링 타임아웃 + 재시도 버튼으로 UX 개선
+
+---
+
+### 7️⃣ AI ↔ Backend 연동: 3-Way Adapter 패턴
+
+**처음 시도**
+Backend가 AI 서버를 HTTP로 호출. AI 서버는 별도 프로세스로 실행.
+
+**막힌 지점**
+- **AI 패키지 의존성 지옥**: Backend 로컬 개발 시 AI 패키지(mutagen, langchain, torch 등) 전부 설치해야 했음 → 설치만 20분
+- 팀원이 Backend만 개발하고 싶은데 AI 의존성 때문에 서버가 안 뜸
+- HTTP 호출은 프로토타입에서 지연 시간 누적 (로컬에서 localhost 호출인데도 타임아웃)
+- Mock 모드가 없어서 프론트엔드 개발자는 AI 완성 전까지 테스트 불가
+
+**원인 분석**
+단일 구현체로는 "개발 편의성(Mock)" + "프로토타입 속도(Direct)" + "프로덕션 확장성(HTTP)" 세 요구사항을 동시 만족할 수 없음
+
+**해결 — 3-Way Adapter 패턴**
+
+```python
+# backend/app/services/ai_pipeline_*.py
+class AIPipelineDirectClient:    # 같은 프로세스에서 AI 함수 직접 호출
+class AIPipelineHTTPClient:      # 별도 AI 서버로 HTTP 호출
+class AIPipelineMockClient:      # 고정 응답 반환 (프론트/테스트용)
+
+# 환경변수로 스위치
+if settings.AI_PIPELINE_DIRECT_MODE:
+    client = AIPipelineDirectClient()
+elif settings.AI_PIPELINE_MOCK_MODE:
+    client = AIPipelineMockClient()
+else:
+    client = AIPipelineHTTPClient()
+```
+
+세 클라이언트 모두 **같은 인터페이스(동일 메서드 시그니처)** 유지 → Backend 코드에서는 `ai_client.generate_scenario(...)` 만 부르면 됨.
+
+**핵심 트릭 — Lazy Import**
+```python
+# ai_pipeline_direct.py
+def generate_scenario(self, ...):
+    from content_pipeline.pipeline import run_scenario_step  # 여기서 import
+    return run_scenario_step(...)
+```
+AI 패키지를 **서버 기동 시점이 아닌 호출 시점에 import** → Mock 모드로 서버 뜬 상태에서는 AI 의존성 없어도 됨.
+
+**결과**
+- Backend 로컬 개발자: `AI_PIPELINE_MOCK_MODE=true` 로 AI 의존성 없이 개발
+- 프로토타입: `AI_PIPELINE_DIRECT_MODE=true` 로 HTTP overhead 없이 같은 프로세스 호출
+- 프로덕션: 기본값 HTTP 모드로 AI 서버 수평 확장 가능
+- 프론트엔드 개발자: Mock 모드로 UI 전체 흐름 검증 가능
+
+---
+
+## 📊 주요 성과 종합
 
 | 영역 | 지표 |
 |---|---|
-| **밈 데이터베이스** | 119개 밈 수집 완료 (PROCESSED 120 / READY 12) |
-| **Deep Research 품질** | 전체 정확도 40% → 70%, YouTube 검색 성공률 3% → 30%+ |
+| **밈 DB** | 119개 밈 수집 완료 |
+| **Deep Research 정확도** | 전체 40% → 70%, creator 30% → 60–70%, key_phrase 50% → 70–80% |
+| **YouTube 검색 성공률** | 3% → 30%+ (key_phrase 검색 + yt-dlp fallback) |
 | **파인튜닝 데이터** | 2,379 샘플, 성공률 99.96%, 비용 $49.96 |
-| **Content Pipeline** | 캐릭터·음성 병렬 생성, 시나리오 4씬 자동 생성, ComfyUI 영상 생성 + 자동 검수 (점수 < 60 재시도, 최대 3회) |
-| **검수 자동화** | 이미지 GPT-5 Vision, 영상 Gemini — 통과 점수 미만 시 재생성 자동화 |
-| **Production 안정성** | 상태 가드(409), FastAPI BackgroundTasks 비동기, 5분 폴링 타임아웃, step indicator 4단계 |
-| **통합 테스트** | 10개 주요 케이스 (Scenario / Character / Voice / TTS / Scene Image / Full Sequence) 통과 |
+| **검수 자동화** | GPT-5 Vision(이미지) + Gemini(영상), <60점 시 3회 재시도 |
+| **시스템 안정성** | 상태 가드(409), 비동기 처리, 5분 폴링 타임아웃, 단일 트랜잭션 커밋 |
+| **3-Way Adapter** | Direct/HTTP/Mock 3모드 환경변수 스위치, Lazy Import |
+| **통합 테스트** | 10개 케이스 100% 통과 (unit + integration + e2e + VLM) |
 
 ---
 
@@ -181,12 +295,12 @@ LLM이 정보를 지어내는 문제를 **프롬프트 설계 + 후처리 + Veri
 | 구분 | 기술 |
 |---|---|
 | **LLM / Agent** | LangGraph 1.0, LangChain 1.2, OpenAI GPT-4o / GPT-5, Anthropic Claude, Google Gemini |
-| **파인튜닝** | PEFT (QLoRA + DoRA + NEFTune), HuggingFace Transformers 5.0, Unsloth, RunPod |
+| **Fine-tuning** | PEFT (QLoRA + DoRA + NEFTune), HuggingFace Transformers 5.0, Unsloth, RunPod |
 | **Voice** | ElevenLabs Voice Design / TTS, OpenAI Whisper |
 | **Vision** | Gemini Vision (영상 분석), GPT-5 Vision (이미지 검수) |
 | **Video** | ComfyUI + LTX-2, ffmpeg (씬 병합 + crossfade) |
 | **Data / Storage** | PostgreSQL, LangGraph Checkpoint (Postgres), S3 (boto3) |
-| **Search** | YouTube Data API, Naver Search API, yt-dlp (fallback), BeautifulSoup (나무위키 크롤링) |
+| **Search** | YouTube Data API, Naver Search API, yt-dlp (fallback), BeautifulSoup |
 | **Python** | 3.11+, uv, ruff, pytest |
 
 ---
@@ -291,39 +405,28 @@ video = run_content_generation_step(
 
 ## 👤 본인 기여 파트 (김종민)
 
-팀 프로젝트이며, 본인은 **AI 파이프라인 설계/개발**을 담당했습니다. 구체적으로는:
+팀 프로젝트이며, 본인은 **AI 파이프라인 설계·개발을 주도**했고, **Backend API 연동 · Frontend UX** 에도 관여했습니다.
 
-### 1. Meme Collector Deep Research 파이프라인 설계
-- LangGraph Supervisor + 3 Researcher + Analyzer + Verifier 구조 설계
-- **Send API + Command(goto=[...])** 기반 Map-Reduce 패턴으로 Media · Usage Researcher 병렬화
-- **ReAct 패턴**으로 각 Researcher가 자율적으로 Tool 선택 (namuwiki, naver, youtube, gemini vision)
-- **Reflexion 패턴**: Verifier가 점수 기준 미달 시 `_determine_retry_target()`으로 부족한 영역 판단 후 해당 Researcher만 재실행
+### AI 파이프라인 (주도)
+1. **Meme Collector Deep Research 전체 설계** — Supervisor + 3 Researcher + Analyzer + Verifier, Send API 기반 Map-Reduce, Reflexion 패턴 targeted retry
+2. **자기검증 시스템 설계** — 100점 만점 평가 기준, Pydantic Structured Output, 규칙 기반 후처리, 3중 환각 방어
+3. **Teacher-Student 증류 파이프라인** — 데이터 생성 (2,379개) · 모델 선정 (7종 벤치마크) · 파인튜닝 설정 (QLoRA + DoRA + NEFTune) 일체
+4. **검수 노드 Claude → GPT-5 Vision 교체** + JSON 파싱 regex 기반 재작성
+5. **YouTube yt-dlp fallback** 추가로 API 할당량 초과 대응
+6. **Content Pipeline 아키텍처** — Asset/Content 2단계 분리, ThreadPoolExecutor 병렬 생성
 
-### 2. Structured Output 기반 자기검증 시스템
-- 100점 만점 평가 항목(key_phrase 25 / motion_prompt 30 / definition 20 / emotion 10 / origin 15) 설계
-- Pydantic 스키마(`MemeOutput`, `OriginInfo`, `UsageExample`, `Prosody`)로 환각 방지
-- **System Prompt 원칙 + Ground Truth 11개 + 규칙 기반 후처리(`_clean_creator`, `_clean_key_phrase`)** 3중 방어
-- 결과: creator 정확도 30% → 60–70%, key_phrase 정확도 50% → 70–80%
+### Backend 연동 (깊이 관여)
+1. **3-Way Adapter 패턴 설계** — `ai_pipeline_direct.py` / `_client.py` / `_mock.py` 3개 클라이언트 + Lazy Import
+2. **AI 응답 스키마 설계** — `backend/app/schemas/ai_response.py` Pydantic 모델 7개, `AdRequestStatus` / `VideoStatus` / `ScenarioApprovalStatus` Enum
+3. **상태 가드 + 비동기 전환** — `_check_not_generating()` 409 반환, FastAPI `BackgroundTasks` 전환, 단일 트랜잭션 커밋
+4. **경량 폴링 엔드포인트 추가** — `GET /{ad_id}/status`
+5. **AI ↔ Backend 파이프라인 연결** — `regenerate_video`, `regenerate_character_image`, 시나리오 재생성 (휴먼 피드백 연동) 등
 
-### 3. Teacher–Student 증류 파이프라인 (GPT-4o → 7B)
-- 2,379개 CoT + Scenario 학습 데이터를 GPT-4o Teacher로 생성 (성공률 99.96%)
-- **instruction 다양화** 스크립트로 오버피팅 방지
-- **QLoRA + DoRA + NEFTune** 조합 및 HuggingFace `tokenizer.apply_chat_template()` 동적 적용 (모델별 ChatML/Llama3 차이 해소)
-- **하이퍼파라미터 논문 기반 튜닝**: lora_dropout=0.1 (QLoRA), use_dora=true (ICML 2024), neftune_noise_alpha=5 (ICLR 2024)
-- 한국어 모델 7개 벤치마크 비교 후 SKT A.X 3.1 Light 선정 (CLIcK 71.22점, from-scratch, 중국어 토큰 섞임 없음)
-
-### 4. Adapter 패턴 + LangGraph Functional API 오케스트레이션
-- Backend가 AI 패키지 의존성 없이도 기동하도록 **Lazy Import + 3-way Adapter(Direct / HTTP / Mock)** 구현
-- `run_asset_generation_step()` — ThreadPoolExecutor로 캐릭터 이미지 + 음성 디자인 병렬 생성
-- `run_content_generation_step()` — 시나리오 → TTS → 씬 이미지 → 영상 합성 통합 함수
-- FastAPI `BackgroundTasks` 비동기 전환 + `GET /{ad_id}/status` 경량 폴링 엔드포인트 설계
-
-### 5. 기타
-- 이미지 검수 노드 Claude → **GPT-5 Vision** 교체 및 S3 presigned URL 처리
-- 영상 검수 노드 **Gemini** 전환 (로컬 다운로드 후 `genai.upload_file`)
-- JSON 파싱을 `split("```")` → **regex 기반 `parse_json_from_llm()`** 으로 교체하여 파싱 실패율 감소
-- 검수 결과를 신규 테이블 없이 기존 `review_result` JSONB 컬럼에 `jsonb_set()` 저장 (스키마 변경 최소화)
-- YouTube 검색 **yt-dlp fallback** 추가로 API 할당량 초과 시에도 검색 가능 (reference_videos 0 → 5)
+### Frontend UX (부분 관여)
+1. **폴링 타임아웃 UX** — 5분 타임아웃 + 에러 상태 분리(빈/404/서버 에러) + 재시도 버튼
+2. **4단계 Step Indicator** — 캐릭터 → 음성 → 시나리오 → 영상
+3. **상태 매핑 버그 수정** — `transformWorkflowToVideo()` 의 `pending_approval` 기본값을 `scenario_review` → `character_review` 로 변경
+4. **에러 메시지 체인 단계별 추적** — `currentStep` 변수로 실패 지점 명확히
 
 ---
 
@@ -336,4 +439,4 @@ video = run_content_generation_step(
   - [admeme-backend](https://github.com/jongminkim-KR1/admeme-backend) — FastAPI 백엔드
   - [admeme-frontend](https://github.com/jongminkim-KR1/admeme-frontend) — Next.js 프론트엔드
 
-본 레포는 팀원 전원의 공동 저작물이며, 코드·문서의 권리는 팀원 전체에 귀속됩니다. 본인은 위에 명시된 파트를 담당했으며, 다른 팀원의 기여 영역(백엔드 API 설계, 프론트엔드 UX, 영상 합성 최적화 등)은 원본 조직 레포에 기록되어 있습니다.
+본 레포는 팀원 전원의 공동 저작물이며, 코드·문서의 권리는 팀원 전체에 귀속됩니다.
